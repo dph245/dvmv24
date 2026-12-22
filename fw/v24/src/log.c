@@ -69,17 +69,17 @@ static void stdout_callback(log_Event *ev) {
   char timeBuf[16];
   millis_to_timestamp(timeBuf, ev->time);
 #ifdef LOG_USE_COLOR
-  sprintf(
-    fullBuf, "%s%s %-5s %16s:%-4d ",
+  snprintf(
+    fullBuf, sizeof fullBuf, "%s%s %-5s %16s:%-4d ",
     level_colors[ev->level], timeBuf, level_strings[ev->level],
     ev->file, ev->line);
 #else
-  sprintf(
-    fullBuf, "%s %-5s %s:%d: ",
+  snprintf(
+    fullBuf, sizeof fullBuf, "%s %-5s %s:%d: ",
     timeBuf, level_strings[ev->level], ev->file, ev->line);
 #endif
-  vsprintf(fullBuf + strlen(fullBuf), ev->fmt, ev->ap);
-  sprintf(fullBuf + strlen(fullBuf), "\x1b[0m\r\n");
+  vsnprintf(fullBuf + strlen(fullBuf), sizeof fullBuf - strlen(fullBuf), ev->fmt, ev->ap);
+  snprintf(fullBuf + strlen(fullBuf), sizeof fullBuf - strlen(fullBuf), "\x1b[0m\r\n");
   SerialWrite(fullBuf);
   memset(fullBuf, 0, MAX_MSG_LENGTH);
 }

@@ -1,8 +1,33 @@
+# DVM-V24 Quantar V2
 
-# DVM-V24 USB V24 Adapter
-No more cisco routers and WIC cards! Now you can connect your quantar directly to a linked network without stacks of extra hardware. The DVM-V24 connects Quantars and other V24-capable equipment to the [DVM Host (dvmhost) software](https://github.com/DVMProject/dvmhost).
+Firmware for the STM32F103C8 DVM-V24 V2 with a CP2102N, used with [P25Link for Raspberry Pi](https://github.com/dph245/p25link). This fork builds on upstream V2.2.0 (`069034ca`). The V1 USB path has not been validated.
 
-<img src="pics/front.jpg" width="256"><img src="pics/back.jpg" width="256"><img src="pics/quan.jpg" width="256">
+## Changes and bench results
+
+- HDLC reception stays active when a peer is idle. RR probes run every five seconds while synchronized. A bad FCS discards one frame.
+- Complete frames enter bounded queues. The V2 UART stages at most 255 bytes per transfer. Debug messages include STM32 reset flags and HDLC, UART and queue counters.
+- The V2 build reserves the final 1 KiB configuration page. The [Python tool](tools/README.md) reads the running version and can back up all 64 KiB twice through the ROM bootloader. It has no firmware write command.
+
+The bench build `2.2.0-quantar.1` was verified by full flash readback on a second V2 board. With a Quantar on a dummy load, the operator confirmed 19 successful calls, including fast PTT changes. The test recorded 2,583 voice frames and no HDLC errors. A Pi reboot restored the link with both jumpers bridged. Long-term hardware testing remains open.
+
+## Build and test
+
+Use Linux with Git, Bash, GCC, pthreads, Python 3, CMake 3.22+, Make, ARM GNU GCC and Newlib Nano. The scripts use simulated hardware and local build directories.
+
+```bash
+git clone https://github.com/dph245/dvmv24.git
+cd dvmv24
+python3 -B tools/test_dvmv24.py
+./tests/fw7.sh
+```
+
+The [FW7 suite](FW7.md) covers malformed frames, rapid direction changes, queue saturation, 24 **simulated** hours and two reproducible V2 builds. Check `out/fw7/results.txt` for `FW7 PASS`. For a build alone run `./build-v2.sh`. Output goes to `out/v2/`. The embedded commit and timestamp change when rebuilding a different revision. See [firmware design and reset diagnostics](FW1-FW6.md).
+
+## Raspberry Pi and jumpers
+
+With UBT0 and URST closed, opening the port can select the bootloader. Enable `DVMV2AutoReset = 1` in the installed P25Link configuration under `[Serial]` only for this wiring. Stop the service before using any serial tool. Keep flash dumps and station configuration private. Verify a backup and the board revision before considering a firmware update.
+
+## Upstream hardware and programming reference
 
 ## Hardware
 DVM-V24 boards are available from the [W3AXL Online Store](https://store.w3axl.com/products/dvm-v24-usb-converter-for-v24-equipment). Purchasing through W3AXL supports development efforts for the DVMProject team and future hardware projects!
@@ -24,9 +49,9 @@ This jumper connects the serial clock line to the `RXCLK` pin. Currently this ju
 These jumpers are specific to the version 2 boards and enable the RTS and DTR signals of the serial chip to force the board into UART bootloader mode. This will allow for programming using `stm32flash` even without access to the software boot command in `dvmhost`. By default these jumpers are **not** connected and must be bridged with solder to enable RTS/DTR boot control. Note that with these jumpers shorted, the V24 board will reset when `dvmhost` connects.
 
 ## Firmware
-Firmware is availble in this repo, under the `fw` directory. It's written in bare C, generated from STM32CubeMX. You will need an STLink programmer in order to flash the boards with the latest version of software.
+Firmware is availble in this repo, under the `fw` directory. It's written in bare C, generated from STM32CubeMX. The V2 also supports the STM32 UART bootloader.
 
-### Building the latest firmware
+### Upstream build instructions
 We recommend building the firmware for the DVM-V24 on a linux-based machine, since it's much easier to set up a working ARM toolchain.
 
 On debian machines, you will need to install the following packages to build the fw:

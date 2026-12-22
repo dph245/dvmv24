@@ -18,8 +18,6 @@ extern "C" {
 #include "log.h"
 #include "main.h"
 
-#define SYNC_TX_DELAY   32      // ms to wait once TX fifo has data before we start to send
-#define SYNC_RX_DELAY   1000    // ms to wait after startup/reset before starting RX sync routines
 
 // HDLC parameters
 #define HDLC_BIT_STUFFED    0x7C    // (b01111100) we skip the next bit in this case (we've received 5 1s in a row)
@@ -59,11 +57,9 @@ extern volatile enum RxState SyncRxState;
 void SyncStartup(TIM_HandleTypeDef *tim);
 void SyncReset();
 void SyncTimerCallback(void);
-bool SyncAddTxByte(const uint8_t byte);
 bool SyncAddTxBytes(const uint8_t *bytes, unsigned int len);
 uint8_t SyncGetTxFree();
 void RxMessageCallback();
-uint16_t StuffByte(uint8_t byte);
 
 #ifdef __cplusplus
 }

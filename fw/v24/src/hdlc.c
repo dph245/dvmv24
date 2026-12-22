@@ -7,6 +7,7 @@
 
 // self-referential include
 #include "hdlc.h"
+#include "health.h"
 
 #include "sync.h"
 #include "stdio.h"
@@ -14,11 +15,8 @@
 #include "util.h"
 #include "vcp.h"
 
-// Timers for various events
-unsigned long hdlcLastRx = 0;
-unsigned long hdlcLastTx = 0;
-unsigned long lastStatus = 0;
-unsigned long lastUIFrame = 0;
+Health health;
+static uint32_t lastRx, lastRR, lastStatus;
 
 // Address of the V24 peer (quantar), received from first SABM
 uint8_t peerAddress = 0x0;
@@ -65,33 +63,28 @@ void HdlcReset()
 */
 void HdlcCallback()
 {
-    if (SyncRxState == SYNCED)
-    {
-        // RX timeout handler to reset if we haven't received a message in time
-        if (HAL_GetTick() - hdlcLastRx > RX_TIMEOUT)
-        {
-            log_error("HDLC RX timeout, dropping sync!");
-            VCPWriteDebug1("HDLC RX timeout, dropping sync!");
-            SyncReset();
-            hdlcLastRx = HAL_GetTick();
-        }
-        
-        // Only send RR if we've got a peer
-        if (HDLCPeerConnected)
-        {
-            // RR TX interval handler
-            if (HAL_GetTick() - hdlcLastTx > RR_INTERVAL)
-            {
-                HDLCSendRR();
-            }
-        }
+    const uint32_t now = HAL_GetTick();
+    // Inactivity says nothing about the bit clock. Keep receiving flags.
+    if (HDLCPeerConnected && now - lastRx >= RX_TIMEOUT) {
+        HDLCPeerConnected = false;
+        health.stale++;
+        VCPWriteDebug1("HDLC peer idle, RX remains active");
     }
-    
+    // Probe even before the first peer RR. UI traffic does not move this timer.
+    if (SyncRxState == SYNCED && now - lastRR >= RR_INTERVAL) {
+        lastRR = now;
+        HDLCSendRR();
+    }
+
     // Periodic status print
     #ifdef PERIODIC_STATUS
-    if (HAL_GetTick() - lastStatus > PERIODIC_STATUS_INT)
+    if (now - lastStatus >= PERIODIC_STATUS_INT)
     {
-        lastStatus = HAL_GetTick();
+        lastStatus = now;
+        VCPWriteDebug4("HDLC abort/format/RXfull", health.aborts, health.badFrame, health.rxFull);
+        VCPWriteDebug4("HDLC idle/RR/TXfull", health.stale, health.polls, health.txFull);
+        VCPWriteDebug4("VCP UART/RXfull/TXfull", health.uartErrors, health.uartFull, health.hostFull);
+        VCPWriteDebug4("VCP invalid/timeout/resetCSR", health.parserErrors, health.partialTimeout, health.resetFlags);
         uint32_t errFrames = rxTotalFrames - rxValidFrames;
         if (HDLCPeerConnected)
         {
@@ -112,69 +105,25 @@ void HdlcCallback()
     #endif
 }
 
-void hdlcFrameSpace()
+// Include both trailing flags in the same FIFO publication as the payload.
+static bool hdlcEncodeAndSendFrame(const uint8_t *data, uint8_t len)
 {
-    for (int i=0; i<FRAME_SPACING; i++)
-    {
-        SyncAddTxByte(HDLC_SYNC_WORD);
-    }
-}
-
-/**
- * @brief Encodes, escapes, and sends an HDLC frame
- * 
- * outputData length should be +2 from input data to allow for trailing FCS
- * 
- * @param outputData output buffer to store encoded frame in
- * @param inputData input data array to encode
- * @param inputLength length of input data array
-*/
-void hdlcEncodeAndSendFrame(const uint8_t *data, const uint8_t len)
-{
-    // Calculate FCS of message
+    if (len > HDLC_MAX_FRAME_SIZE_BYTES - 2) return false;
     uint16_t fcs = crc16(data, len);
-    // Append
     uint8_t frame[HDLC_MAX_FRAME_SIZE_BYTES];
-    memcpy(&frame, data, len);
+    uint8_t encoded[2 * HDLC_MAX_FRAME_SIZE_BYTES + FRAME_SPACING];
+    memcpy(frame, data, len);
     frame[len] = low(fcs);
     frame[len + 1] = high(fcs);
-    // Trace
-    #ifdef TRACE_HDLC
-    uint8_t hexStrBuf[HDLC_MAX_FRAME_SIZE_BYTES * 4];
-    HexArrayToStr((char*)hexStrBuf, frame, len + 2);
-    log_trace("Encoded HDLC: %s", hexStrBuf);
-    #endif
-    // See if we need to escape anything
-    uint8_t escapes = HDLCGetEscapesReq(frame, len + 2);
-    if (escapes)
-    {
-        uint8_t escFrame[HDLC_MAX_FRAME_SIZE_BYTES];
-        if (HDLCEscape(escFrame, frame, len + 2) != escapes)
-        {
-            log_error("Didn't escape the bytes we expected!");
-        }
-        else
-        {
-            // Add the message and a trailing 7E
-            if (SyncAddTxBytes(escFrame, len + 2 + escapes))
-            {
-                txTotalFrames++;
-                hdlcFrameSpace();
-            }
-        }
+    unsigned n = len + 2;
+    n += HDLCEscape(encoded, frame, n);
+    memset(encoded + n, HDLC_SYNC_WORD, FRAME_SPACING);
+    if (!SyncAddTxBytes(encoded, n + FRAME_SPACING)) {
+        health.txFull++;
+        return false;
     }
-    else
-    {
-        // Add the message and a trailing 7E
-        if (SyncAddTxBytes(frame, len + 2))
-        {
-            hdlcFrameSpace();
-            txTotalFrames ++;
-        }
-        
-    }
-    // Update timer
-    hdlcLastTx = HAL_GetTick();
+    txTotalFrames++;
+    return true;
 }
 
 /**
@@ -205,12 +154,12 @@ void HDLCSendXID(uint8_t address, uint8_t msg_type, uint8_t site, uint8_t statio
 void HDLCSendRR()
 {
     const uint8_t data[2] = { HDLC_ADDRESS, 0x01 };
-    hdlcEncodeAndSendFrame(data, 2);
-    log_info("Sent RR frame");
+    if (hdlcEncodeAndSendFrame(data, 2)) health.polls++;
 }
 
 void HDLCSendUI(uint8_t *msgData, uint8_t len)
 {
+    if (len > HDLC_MAX_FRAME_SIZE_BYTES - 4) return;
     // We need 2 extra bytes for address and control
     uint8_t data[HDLC_MAX_FRAME_SIZE_BYTES];
     data[0] = peerAddress;
@@ -231,6 +180,7 @@ void HDLCSendUI(uint8_t *msgData, uint8_t len)
 */
 bool HDLCCheckFCS(uint8_t *msg, uint8_t len)
 {
+    if (len < 4) return false;
     // Get received FCS from last two bytes of message
     uint16_t msg_fcs = (msg[len-1]<<8) | msg[len-2];
     // Calculate FCS for all bytes except the last two
@@ -245,28 +195,6 @@ bool HDLCCheckFCS(uint8_t *msg, uint8_t len)
     {
         return true;
     }
-}
-
-/**
- * @brief counts the number of 0x7E or 0x7D bytes in a message, for escaping purposes
- * 
- * @param *msg input message
- * @param len input message length
- * 
- * @returns the number of 0x7E and 0x7D bytes
-*/
-uint8_t HDLCGetEscapesReq(uint8_t *msg, uint8_t len)
-{
-    // Count the number of 7E and 7D bytes in the original message
-    uint8_t numEscapes = 0;
-    for (int i=0; i<len; i++)
-    {
-        if (msg[i] == 0x7E || msg[i] == 0x7D)
-        {
-            numEscapes++;
-        }
-    }
-    return numEscapes;
 }
 
 /**
@@ -304,99 +232,18 @@ uint8_t HDLCEscape(uint8_t *out, uint8_t *msg, uint8_t len)
 }
 
 /**
- * @brief Parse any escape sequences back to their original values
- * 
- * @param *out output buffer to write the unescaped data to
- * @param *msg input data to escape
- * @param len length of input data
- * 
- * @returns the number of escape sequences
-*/
-uint8_t HDLCUnescape(uint8_t *out, uint8_t *msg, uint8_t len)
-{
-    uint8_t lastByte = 0;
-    uint8_t numEscapes = 0;
-    for (int i=0; i<len; i++)
-    {
-        if (lastByte == HDLC_ESCAPE_CODE && msg[i] == HDLC_ESCAPE_7E)
-        {
-        	numEscapes++;
-            out[i-numEscapes] = 0x7E;
-            #ifdef TRACE_HDLC
-            log_trace("Replaced 7D 5E with 7E");
-            #endif
-        }
-        else if (lastByte == HDLC_ESCAPE_CODE && msg[i] == HDLC_ESCAPE_7D)
-        {
-        	numEscapes++;
-        	out[i-numEscapes] = 0x7D;
-            #ifdef TRACE_HDLC
-            log_trace("Replaced 7D 5D with 7D");
-            #endif
-        }
-        else
-        {
-            out[i-numEscapes] = msg[i];
-            #ifdef TRACE_HDLC
-            log_trace("msg[%d] (%02X) -> out[%d] (%02X)", i, msg[i], i-numEscapes, out[i-numEscapes]);
-            #endif
-        }
-        lastByte = msg[i];
-    }
-    return numEscapes;
-}
-
-/**
  * @brief Processes a full HDLC message (exclusing sync words)
  * 
  * @returns 1 on error, 0 on success
 */
-uint8_t HDLCParseMsg(uint8_t* rawMsg, uint8_t rawLen)
+uint8_t HDLCParseMsg(uint8_t *msg, uint8_t len)
 {
-    // Debug print hex buffer
-    #ifdef TRACE_HDLC
-    uint8_t hexStrBuf[HDLC_MAX_FRAME_SIZE_BYTES * 4];
-    #endif
-
-    // Incremenet total frames processed
     rxTotalFrames++;
-    // Log print
-    #ifdef TRACE_HDLC
-    printHexArray((char*)hexStrBuf, rawMsg, rawLen);
-    log_trace("Processing %d-byte HDLC message:%s", rawLen, hexStrBuf);
-    #endif
-    // Escape
-    uint8_t msg[HDLC_MAX_FRAME_SIZE_BYTES];
-    uint8_t len = rawLen - HDLCUnescape(msg, rawMsg, rawLen);
-    #ifdef TRACE_HDLC
-    if (len != rawLen)
-    {
-        printHexArray((char*)hexStrBuf, msg, len);
-        log_trace("Escaped %d bytes to new %d-byte message:%s", rawLen - len, len, hexStrBuf);
-    }
-    #endif
-    // Get parameters
+    if (!HDLCCheckFCS(msg, len)) return 1;
     uint8_t msg_addr = msg[0];
     uint8_t msg_ctrl = msg[1];
-    // Data is bytes 2 to len-2 so buffer size is 4 less
     uint8_t data_len = len - 4;
-    /*uint8_t msg_data[HDLC_MAX_FRAME_SIZE_BYTES];
-    memset(msg_data, 0, data_len);
-    memcpy(msg_data, &msg[2], (data_len) * sizeof(uint8_t));*/
-    #ifdef TRACE_HDLC
-    printHexArray((char*)hexStrBuf, msg + 2U, data_len);
-    log_trace("Msg data:%s", hexStrBuf);
-    #endif
-    // Calculate expected FCS by getting the entire message minus the FCS
-    if (!HDLCCheckFCS(msg, len))
-    {
-        log_error("FCS check failed!");
-        #ifdef TRACE_HDLC
-        printHexArray((char*)hexStrBuf, msg, len);
-        log_trace("Message:%s", hexStrBuf);
-        #endif
-        return 1;
-    }
+    lastRx = HAL_GetTick();
     // Increment valid frames counter
     rxValidFrames++;
     // Update the peer address if needed
@@ -410,18 +257,15 @@ uint8_t HDLCParseMsg(uint8_t* rawMsg, uint8_t rawLen)
         // We respond to an SABM with a UA
         case HDLC_CTRL_SABM:
             log_info("Got SABM frame");
-            hdlcLastRx = HAL_GetTick();
             HDLCSendUA(peerAddress);
             break;
         // We respond to an XID by storing the data and sending our own
         case HDLC_CTRL_XID:
             log_info("Got XID frame");
-            hdlcLastRx = HAL_GetTick();
             HDLCSendXID(HDLC_ADDRESS, HDLC_CTRL_XID, HDLC_SITE, 0x00);
             break;
         case HDLC_CTRL_RR:
             log_info("Got RR frame");
-            hdlcLastRx = HAL_GetTick();
             if (!HDLCPeerConnected)
             {
                 log_info("Connected to HDLC peer %02X", peerAddress);
@@ -431,9 +275,8 @@ uint8_t HDLCParseMsg(uint8_t* rawMsg, uint8_t rawLen)
             break;
         case HDLC_CTRL_UI:
             log_info("Got UI frame (len: %d)", data_len);
-            hdlcLastRx = HAL_GetTick();
             // Write frame to VCP
-            VCPWriteP25Frame(msg + 2U, data_len);
+            if (data_len) VCPWriteP25Frame(msg + 2U, data_len);
             break;
         default:
             log_warn("Unhandled HDLC control type %02X", msg_ctrl);

@@ -38,7 +38,7 @@ extern "C" {
 /* HDLC site ID (13 for now since that's what p25link used) */
 #define HDLC_SITE       13
 
-/* Duration between messages from quantar longer than which we will drop sync */
+/* Peer inactivity threshold, independent of physical sync */
 #define RX_TIMEOUT      10000
 
 /* Interval between sending RRs in idle mode */
@@ -89,9 +89,7 @@ void HDLCSendXID(uint8_t address, uint8_t msg_type, uint8_t site, uint8_t statio
 void HDLCSendRR();
 void HDLCSendUI(uint8_t *data, uint8_t len);
 
-uint8_t HDLCGetEscapesReq(uint8_t *msg, uint8_t len);
 uint8_t HDLCEscape(uint8_t *out, uint8_t *msg, uint8_t len);
-uint8_t HDLCUnescape(uint8_t *out, uint8_t *msg, uint8_t len);
 
 uint8_t HDLCParseMsg(uint8_t* msg, uint8_t len);
 

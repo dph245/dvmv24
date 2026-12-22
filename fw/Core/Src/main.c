@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "health.h"
 #include "dma.h"
 #include "iwdg.h"
 #include "tim.h"
@@ -156,6 +157,8 @@ int main(void)
 {
 
     /* USER CODE BEGIN 1 */
+    health.resetFlags = RCC->CSR >> 24;
+    __HAL_RCC_CLEAR_RESET_FLAGS();
 #ifndef DVM_V24_V1
     // Check if we need to jump straight to the system bootloader (borrowed from dvmfirmware-hs main())
     if ((STM32_CNF_PAGE[STM32_CNF_PAGE_24] != 0xFFFFFFFFU) && (STM32_CNF_PAGE[STM32_CNF_PAGE_24] != 0x00U))
@@ -227,12 +230,17 @@ int main(void)
 
     // Start sync serial handler
     log_info("Starting synchronous serial handler");
+    SyncReset();
     SyncStartup(&htim2);
 
     // Done!
     log_info("Startup complete");
     VCPWriteDebug1("Startup complete");
-    SyncReset();
+    VCPWriteDebug2("STM32 reset CSR[31:24]", health.resetFlags);
+    if (health.resetFlags & (RCC_CSR_IWDGRSTF >> 24))
+        VCPWriteDebug1("Independent watchdog reset");
+    if (health.resetFlags & (RCC_CSR_WWDGRSTF >> 24))
+        VCPWriteDebug1("Window watchdog reset");
 
 // Warn that watchdog is disbaled
 #ifdef DISABLE_WATCHDOG
@@ -318,7 +326,7 @@ void SystemClock_Config(void)
 // Override for calling sync callback
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-    SyncTimerCallback();
+    if (htim == &htim2) SyncTimerCallback();
 }
 
 /**

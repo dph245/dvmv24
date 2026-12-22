@@ -1,0 +1,25 @@
+name: FW7 V2 host regression and soak
+on:
+  push:
+    branches: [quantar-v2]
+  pull_request:
+    branches: [quantar-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi libnewlib-dev cmake
+      - run: ./tests/fw7.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fw7-results
+          path: |
+            out/fw7/results.txt
+            out/fw7/*.log
+            out/fw7/first/SHA256SUMS

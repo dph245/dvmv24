@@ -1,0 +1,21 @@
+/fw/build*/
+/out/
+__pycache__/
+
+# Station files and local recovery artifacts
+[Hh][Oo][Ss][Tt][Ss].[Ll][Oo][Cc][Aa][Ll]*
+hosts.blacklist*
+hosts.txt.previous
+config.local*
+config.ini.*
+.env
+*.log
+*.bundle
+*.tar.gz
+*.zip
+*.pem
+*.key
+__pycache__/
+dvm-original-*/
+*.bin
+*.elf

@@ -15,16 +15,18 @@ extern "C" {
 
 #include <stdint.h>
 
-#include "log.h"
+#include <stdatomic.h>
 
 typedef struct {
     uint8_t * const buffer;
-    int size;
-    int head;
-    int tail;
+    /* One producer owns head, one consumer owns tail. Keep one slot free. */
+    _Atomic int head;
+    _Atomic int tail;
     const int maxlen;
 } FIFO_t;
 
+int FifoWrite(FIFO_t *c, const uint8_t *data, unsigned len);
+unsigned FifoFree(const FIFO_t *c);
 int FifoPush(FIFO_t *c, uint8_t data);
 int FifoPop(FIFO_t *c, uint8_t *data);
 int FifoPeek(FIFO_t *c, uint8_t *data);

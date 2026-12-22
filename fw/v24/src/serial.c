@@ -37,7 +37,7 @@ uint16_t SerialFillDMA()
 {
     // Get the next batch of bytes from the FIFO
     uint16_t bytes = 0;
-    while (!FifoPop(&serialTxFifo, &serialDMABuffer[bytes]) && bytes < SERIAL_BUFFER_SIZE) { bytes++; }
+    while (bytes < SERIAL_BUFFER_SIZE && !FifoPop(&serialTxFifo, &serialDMABuffer[bytes])) { bytes++; }
     return bytes;
 }
 
@@ -53,7 +53,8 @@ void SerialCallback(UART_HandleTypeDef *huart)
         if (bytes > 0)
         {
             serialTxSending = true;
-            HAL_UART_Transmit_DMA(huart, serialDMABuffer, bytes);
+            if (HAL_UART_Transmit_DMA(huart, serialDMABuffer, bytes) != HAL_OK)
+                serialTxSending = false;
         }
     }
 }
@@ -65,15 +66,7 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 {
     if (huart->Instance == USART2)
     {
-        uint16_t bytes = SerialFillDMA();
-        if (bytes > 0)
-        {
-            HAL_UART_Transmit_DMA(huart, serialDMABuffer, bytes);
-        }
-        else
-        {
-            serialTxSending = false;
-        }
+        serialTxSending = false;
     }
     #ifndef DVM_V24_V1
     else if (huart->Instance == USART1)
@@ -89,13 +82,7 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
  *  @retval none
  */
 void SerialWrite(const char *data) {
-    uint16_t len = strlen(data);
-    for (int i=0; i<len; i++)
-    {
-        if (FifoPush(&serialTxFifo, data[i]) == -1) {
-            FifoClear(&serialTxFifo);
-        }
-    }
+    (void)FifoWrite(&serialTxFifo, (const uint8_t *)data, strlen(data));
 }
 
 /**
